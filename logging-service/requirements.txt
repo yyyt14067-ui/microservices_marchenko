@@ -1,0 +1,4 @@
+fastapi
+uvicorn[standard]
+hazelcast-python-client
+python-consul2

@@ -1,0 +1,185 @@
+version: '3.8'
+
+services:
+
+  # === Consul ===
+  # Тепер це і Service Registry, і Service Discovery, і Config Server одночасно.
+  # Замінює саморобний config-server з Task 4. Запускаємо в dev-режимі - для
+  # лабораторної одного агента досить. UI доступний на http://localhost:8500
+  consul:
+    image: hashicorp/consul:1.18
+    container_name: consul
+    command: agent -dev -client=0.0.0.0 -ui
+    ports:
+      - "8500:8500"
+    networks:
+      - bank-network
+    healthcheck:
+      test: ["CMD", "consul", "members"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # === Завантажувач конфігу ===
+  # Разовий контейнер: дочекався Consul, залив усі key/value (адреси Hazelcast,
+  # черги, БД) і завершився. Усі інші сервіси стартують уже після нього
+  consul-config:
+    build: ./consul-config
+    container_name: consul-config
+    environment:
+      CONSUL_HTTP_ADDR: "consul:8500"
+    depends_on:
+      consul:
+        condition: service_healthy
+    networks:
+      - bank-network
+
+  # === Кластер Hazelcast з трьох нод ===
+  # Тут живуть і Distributed Map "transactions", і черга "counter-queue"
+  hazelcast-node1:
+    image: hazelcast/hazelcast:5.3.7
+    container_name: hazelcast-node1
+    environment:
+      JAVA_OPTS: "-Dhazelcast.config=/opt/hazelcast/custom/hazelcast.xml"
+    volumes:
+      - ./hazelcast/hazelcast.xml:/opt/hazelcast/custom/hazelcast.xml
+    networks:
+      - bank-network
+
+  hazelcast-node2:
+    image: hazelcast/hazelcast:5.3.7
+    container_name: hazelcast-node2
+    environment:
+      JAVA_OPTS: "-Dhazelcast.config=/opt/hazelcast/custom/hazelcast.xml"
+    volumes:
+      - ./hazelcast/hazelcast.xml:/opt/hazelcast/custom/hazelcast.xml
+    networks:
+      - bank-network
+
+  hazelcast-node3:
+    image: hazelcast/hazelcast:5.3.7
+    container_name: hazelcast-node3
+    environment:
+      JAVA_OPTS: "-Dhazelcast.config=/opt/hazelcast/custom/hazelcast.xml"
+    volumes:
+      - ./hazelcast/hazelcast.xml:/opt/hazelcast/custom/hazelcast.xml
+    networks:
+      - bank-network
+
+  # === Дискова база для counter-service ===
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    environment:
+      POSTGRES_DB: bank
+      POSTGRES_USER: bank
+      POSTGRES_PASSWORD: bank
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - bank-network
+
+  # === Три екземпляри logging-service ===
+  # Зверни увагу: тут НЕМАЄ адрес Hazelcast чи інших сервісів. Кожен екземпляр
+  # знає лише адресу Consul і власну адресу (SERVICE_ADDRESS) - усе інше тягне
+  # з Consul. У Consul UI вони покажуться як 3 instances сервісу logging-service
+  logging-service1:
+    build: ./logging-service
+    container_name: logging-service1
+    environment:
+      INSTANCE_ID: "1"
+      CONSUL_HTTP_ADDR: "consul:8500"
+      SERVICE_ID: "logging-service-1"
+      SERVICE_ADDRESS: "logging-service1"
+      SERVICE_PORT: "8001"
+    ports:
+      - "8011:8001"
+    depends_on:
+      consul-config:
+        condition: service_completed_successfully
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  logging-service2:
+    build: ./logging-service
+    container_name: logging-service2
+    environment:
+      INSTANCE_ID: "2"
+      CONSUL_HTTP_ADDR: "consul:8500"
+      SERVICE_ID: "logging-service-2"
+      SERVICE_ADDRESS: "logging-service2"
+      SERVICE_PORT: "8001"
+    ports:
+      - "8012:8001"
+    depends_on:
+      consul-config:
+        condition: service_completed_successfully
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  logging-service3:
+    build: ./logging-service
+    container_name: logging-service3
+    environment:
+      INSTANCE_ID: "3"
+      CONSUL_HTTP_ADDR: "consul:8500"
+      SERVICE_ID: "logging-service-3"
+      SERVICE_ADDRESS: "logging-service3"
+      SERVICE_PORT: "8001"
+    ports:
+      - "8013:8001"
+    depends_on:
+      consul-config:
+        condition: service_completed_successfully
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  # === counter-service ===
+  # Адреси БД і черги бере з Consul. Реєструється там же, щоб facade знайшов
+  # його для GET-запитів на баланс
+  counter-service:
+    build: ./counter-service
+    container_name: counter-service
+    environment:
+      CONSUL_HTTP_ADDR: "consul:8500"
+      SERVICE_ID: "counter-service-1"
+      SERVICE_ADDRESS: "counter-service"
+      SERVICE_PORT: "8002"
+    ports:
+      - "8002:8002"
+    depends_on:
+      consul-config:
+        condition: service_completed_successfully
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  # === facade-service ===
+  # Адреси logging/counter дізнається в Consul (тільки живі екземпляри),
+  # конфіг черги теж бере з Consul
+  facade-service:
+    build: ./facade-service
+    container_name: facade-service
+    environment:
+      CONSUL_HTTP_ADDR: "consul:8500"
+      SERVICE_ID: "facade-service-1"
+      SERVICE_ADDRESS: "facade-service"
+      SERVICE_PORT: "8000"
+    ports:
+      - "8000:8000"
+    depends_on:
+      consul-config:
+        condition: service_completed_successfully
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+networks:
+  bank-network:
+    driver: bridge
+
+volumes:
+  pgdata:
