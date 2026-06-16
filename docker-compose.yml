@@ -1,0 +1,36 @@
+version: '3.8'
+
+services:
+  logging-service:
+    build: ./logging-service
+    container_name: logging-service
+    ports:
+      - "8001:8001"
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  counter-service:
+    build: ./counter-service
+    container_name: counter-service
+    ports:
+      - "8002:8002"
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  facade-service:
+    build: ./facade-service
+    container_name: facade-service
+    ports:
+      - "8000:8000"
+    networks:
+      - bank-network
+    depends_on:
+      - logging-service
+      - counter-service
+    restart: unless-stopped
+
+networks:
+  bank-network:
+    driver: bridge
