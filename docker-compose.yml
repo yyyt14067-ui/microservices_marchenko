@@ -1,0 +1,169 @@
+version: '3.8'
+
+services:
+
+  # === config-server ===
+  # Реєстр адрес мікросервісів. Стартує першим, бо всі інші при старті
+  # реєструються саме в ньому
+  config-server:
+    build: ./config-server
+    container_name: config-server
+    ports:
+      - "8005:8005"
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  # === Кластер Hazelcast з трьох нод ===
+  # Усі три ноди читають один і той самий hazelcast.xml і збираються в один кластер.
+  # У ньому живуть і Distributed Map "transactions", і черга "counter-queue"
+  hazelcast-node1:
+    image: hazelcast/hazelcast:5.3.7
+    container_name: hazelcast-node1
+    environment:
+      JAVA_OPTS: "-Dhazelcast.config=/opt/hazelcast/custom/hazelcast.xml"
+    volumes:
+      - ./hazelcast/hazelcast.xml:/opt/hazelcast/custom/hazelcast.xml
+    networks:
+      - bank-network
+
+  hazelcast-node2:
+    image: hazelcast/hazelcast:5.3.7
+    container_name: hazelcast-node2
+    environment:
+      JAVA_OPTS: "-Dhazelcast.config=/opt/hazelcast/custom/hazelcast.xml"
+    volumes:
+      - ./hazelcast/hazelcast.xml:/opt/hazelcast/custom/hazelcast.xml
+    networks:
+      - bank-network
+
+  hazelcast-node3:
+    image: hazelcast/hazelcast:5.3.7
+    container_name: hazelcast-node3
+    environment:
+      JAVA_OPTS: "-Dhazelcast.config=/opt/hazelcast/custom/hazelcast.xml"
+    volumes:
+      - ./hazelcast/hazelcast.xml:/opt/hazelcast/custom/hazelcast.xml
+    networks:
+      - bank-network
+
+  # === Дискова база для counter-service ===
+  # volume pgdata - щоб баланси не губились після перезапуску
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    environment:
+      POSTGRES_DB: bank
+      POSTGRES_USER: bank
+      POSTGRES_PASSWORD: bank
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - bank-network
+
+  # === Три екземпляри logging-service ===
+  # Кожен у власному контейнері, підключається до своєї ноди Hazelcast
+  # і реєструється в config-server під своєю адресою (SELF_URL)
+  logging-service1:
+    build: ./logging-service
+    container_name: logging-service1
+    environment:
+      INSTANCE_ID: "1"
+      HZ_MEMBER: "hazelcast-node1:5701"
+      CONFIG_SERVER_URL: "http://config-server:8005"
+      SELF_URL: "http://logging-service1:8001"
+    ports:
+      - "8011:8001"
+    depends_on:
+      - config-server
+      - hazelcast-node1
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  logging-service2:
+    build: ./logging-service
+    container_name: logging-service2
+    environment:
+      INSTANCE_ID: "2"
+      HZ_MEMBER: "hazelcast-node2:5701"
+      CONFIG_SERVER_URL: "http://config-server:8005"
+      SELF_URL: "http://logging-service2:8001"
+    ports:
+      - "8012:8001"
+    depends_on:
+      - config-server
+      - hazelcast-node2
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  logging-service3:
+    build: ./logging-service
+    container_name: logging-service3
+    environment:
+      INSTANCE_ID: "3"
+      HZ_MEMBER: "hazelcast-node3:5701"
+      CONFIG_SERVER_URL: "http://config-server:8005"
+      SELF_URL: "http://logging-service3:8001"
+    ports:
+      - "8013:8001"
+    depends_on:
+      - config-server
+      - hazelcast-node3
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  # === counter-service ===
+  # Читає транзакції з черги counter-queue (consumer), оновлює баланси в Postgres,
+  # і реєструється в config-server, щоб facade міг до нього звертатись за GET
+  counter-service:
+    build: ./counter-service
+    container_name: counter-service
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: bank
+      DB_USER: bank
+      DB_PASSWORD: bank
+      HZ_MEMBERS: "hazelcast-node1:5701,hazelcast-node2:5701,hazelcast-node3:5701"
+      CONFIG_SERVER_URL: "http://config-server:8005"
+      SELF_URL: "http://counter-service:8002"
+    ports:
+      - "8002:8002"
+    depends_on:
+      - config-server
+      - postgres
+      - hazelcast-node1
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  # === facade-service ===
+  # Дізнається адреси сервісів у config-server, логує через HTTP, а для counter
+  # кладе транзакції в чергу Hazelcast (асинхронно)
+  facade-service:
+    build: ./facade-service
+    container_name: facade-service
+    environment:
+      CONFIG_SERVER_URL: "http://config-server:8005"
+      HZ_MEMBERS: "hazelcast-node1:5701,hazelcast-node2:5701,hazelcast-node3:5701"
+    ports:
+      - "8000:8000"
+    depends_on:
+      - config-server
+      - logging-service1
+      - logging-service2
+      - logging-service3
+      - counter-service
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+networks:
+  bank-network:
+    driver: bridge
+
+volumes:
+  pgdata:

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<hazelcast xmlns="http://www.hazelcast.com/schema/config"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:schemaLocation="http://www.hazelcast.com/schema/config
+           http://www.hazelcast.com/schema/config/hazelcast-config-5.3.xsd">
+
+    <!-- Одна назва кластера для всіх трьох нод. logging-service, facade-service -->
+    <!-- та counter-service підключаються саме до цього кластера через клієнт -->
+    <cluster-name>bank-cluster</cluster-name>
+
+    <network>
+        <port auto-increment="false">5701</port>
+        <join>
+            <!-- multicast у Docker зазвичай не працює, тому шукаємо ноди вручну -->
+            <multicast enabled="false"/>
+            <tcp-ip enabled="true">
+                <member>hazelcast-node1</member>
+                <member>hazelcast-node2</member>
+                <member>hazelcast-node3</member>
+            </tcp-ip>
+        </join>
+    </network>
+
+    <!-- Distributed Map, у якій logging-service зберігає транзакції. -->
+    <!-- backup-count=2 означає, що копія кожного запису є на всіх трьох нодах -->
+    <map name="transactions">
+        <backup-count>2</backup-count>
+    </map>
+
+    <!-- Distributed Queue - канал доставки повідомлень facade -> counter. -->
+    <!-- facade кладе транзакції (put), counter забирає (take). -->
+    <!-- backup-count=2 - щоб накопичені в черзі транзакції не загубились, -->
+    <!-- навіть якщо якась нода Hazelcast впаде -->
+    <queue name="counter-queue">
+        <backup-count>2</backup-count>
+    </queue>
+
+</hazelcast>
