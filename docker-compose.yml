@@ -1,0 +1,134 @@
+version: '3.8'
+
+services:
+
+  # === Кластер Hazelcast з трьох нод ===
+  # Усі три ноди читають один і той самий hazelcast.xml і збираються в один кластер.
+  # Distributed Map "transactions" з backup-count=2 живе одночасно на всіх трьох
+  hazelcast-node1:
+    image: hazelcast/hazelcast:5.3.7
+    container_name: hazelcast-node1
+    environment:
+      JAVA_OPTS: "-Dhazelcast.config=/opt/hazelcast/custom/hazelcast.xml"
+    volumes:
+      - ./hazelcast/hazelcast.xml:/opt/hazelcast/custom/hazelcast.xml
+    networks:
+      - bank-network
+
+  hazelcast-node2:
+    image: hazelcast/hazelcast:5.3.7
+    container_name: hazelcast-node2
+    environment:
+      JAVA_OPTS: "-Dhazelcast.config=/opt/hazelcast/custom/hazelcast.xml"
+    volumes:
+      - ./hazelcast/hazelcast.xml:/opt/hazelcast/custom/hazelcast.xml
+    networks:
+      - bank-network
+
+  hazelcast-node3:
+    image: hazelcast/hazelcast:5.3.7
+    container_name: hazelcast-node3
+    environment:
+      JAVA_OPTS: "-Dhazelcast.config=/opt/hazelcast/custom/hazelcast.xml"
+    volumes:
+      - ./hazelcast/hazelcast.xml:/opt/hazelcast/custom/hazelcast.xml
+    networks:
+      - bank-network
+
+  # === Дискова база для counter-service ===
+  # volume pgdata - щоб баланси не губились після перезапуску
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    environment:
+      POSTGRES_DB: bank
+      POSTGRES_USER: bank
+      POSTGRES_PASSWORD: bank
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - bank-network
+
+  # === Три екземпляри logging-service ===
+  # Кожен у власному контейнері і підключається до своєї ноди Hazelcast
+  logging-service1:
+    build: ./logging-service
+    container_name: logging-service1
+    environment:
+      INSTANCE_ID: "1"
+      HZ_MEMBER: "hazelcast-node1:5701"
+    ports:
+      - "8011:8001"
+    depends_on:
+      - hazelcast-node1
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  logging-service2:
+    build: ./logging-service
+    container_name: logging-service2
+    environment:
+      INSTANCE_ID: "2"
+      HZ_MEMBER: "hazelcast-node2:5701"
+    ports:
+      - "8012:8001"
+    depends_on:
+      - hazelcast-node2
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  logging-service3:
+    build: ./logging-service
+    container_name: logging-service3
+    environment:
+      INSTANCE_ID: "3"
+      HZ_MEMBER: "hazelcast-node3:5701"
+    ports:
+      - "8013:8001"
+    depends_on:
+      - hazelcast-node3
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  # === counter-service ===
+  counter-service:
+    build: ./counter-service
+    container_name: counter-service
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: bank
+      DB_USER: bank
+      DB_PASSWORD: bank
+    ports:
+      - "8002:8002"
+    depends_on:
+      - postgres
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+  # === facade-service ===
+  facade-service:
+    build: ./facade-service
+    container_name: facade-service
+    ports:
+      - "8000:8000"
+    depends_on:
+      - logging-service1
+      - logging-service2
+      - logging-service3
+      - counter-service
+    networks:
+      - bank-network
+    restart: unless-stopped
+
+networks:
+  bank-network:
+    driver: bridge
+
+volumes:
+  pgdata:
